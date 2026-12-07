@@ -13,6 +13,7 @@ import {
   type ScanRequestBody,
   type ScanResult,
 } from './schemas';
+import { authHeaders } from '../auth/session';
 
 /**
  * Client for the Dwella AI gateway.
@@ -67,9 +68,11 @@ async function post<T>(path: string, body: unknown, parse: (raw: unknown) => T):
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
+    // Every gateway call spends the operator's model credit, so the server only
+    // answers signed-in callers. The session token rides along when there is one.
     const response = await fetch(`${base}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
       body: JSON.stringify(body),
       signal: controller.signal,
     });

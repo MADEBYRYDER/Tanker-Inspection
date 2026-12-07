@@ -28,9 +28,31 @@ shut down is not a door anyone can walk through.
 | `ANTHROPIC_API_KEY` | Credentials. `ANTHROPIC_AUTH_TOKEN` or an `ant auth login` profile also work. |
 | `PORT` | Listen port. Default `8787`. |
 | `DWELLA_MODEL` | Model id. Default `claude-opus-5`. |
-| `DWELLA_ALLOWED_ORIGIN` | CORS origin. Defaults to reflecting the request origin — set this in production. |
+| `DWELLA_ALLOWED_ORIGIN` | Browser origins allowed by CORS, comma-separated. Development reflects any origin; production allows only these (native apps are unaffected). |
+| `DWELLA_TRUST_PROXY` | Set (e.g. `1`) when behind a load balancer, so rate limits see the caller's IP rather than the proxy's. |
+| `DWELLA_AI_HOURLY_LIMIT` | Model calls per signed-in account per hour. Default `60`. |
+| `DWELLA_DISPATCH_DAILY_LIMIT` | Service requests per account per day. Default `20`. |
+| `DWELLA_AI_ALLOW_ANONYMOUS` | `1` lets signed-out callers use `/ai/*` (20/hour per IP). Development only — the server refuses to start with it in production. |
 | `DWELLA_PROVIDERS` | `id:Name:token`, comma-separated. Defines who can sign in to a dispatch queue. |
 | `DWELLA_DATA_DIR` | Where dispatch requests and photos are written. Default `./.dispatch-data`. |
+
+## Who can call what
+
+Every `/ai/*` call spends the operator's model credit, and every service request
+lands in a real contractor's queue, so neither is open to the internet:
+
+- **`/ai/*`** requires a signed-in session (`Authorization: Bearer <token>` from
+  `/auth/verify`) and is capped per account per hour. The check runs on headers,
+  before the request body is read.
+- **`POST /dispatch/requests`** requires a signed-in session and is capped per
+  account and per IP per day.
+- **Sign-in codes** are checked only against the email they were sent to, lock
+  after five wrong guesses, expire after ten minutes, and both requesting and
+  guessing are rate-limited per IP and per address. Codes are never logged in
+  production.
+
+Rate limits live in memory (`src/limits.ts`, logic in `../src/core/rateLimit.ts`).
+That is right for one instance; move them to a shared store before running more.
 
 ## Endpoints
 

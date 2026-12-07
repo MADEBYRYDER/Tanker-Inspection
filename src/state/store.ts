@@ -54,6 +54,7 @@ import {
   type WaitlistEntry,
 } from '../core/waitlist';
 import { SAMPLE_HOME_PHOTO } from '../data/sampleHomePhoto';
+import { setSessionToken } from '../auth/session';
 import { newId, nowISO } from './ids';
 
 /**
@@ -362,7 +363,11 @@ export const useStore = create<StoreState>()(
        * homeowner's entire history because they tapped "sign out" would be
        * indefensible. Deleting data is `resetEverything`, which says so.
        */
-      signOut: () => set({ account: undefined }),
+      signOut: () => {
+        // The server session goes with the account; the record stays.
+        void setSessionToken(undefined);
+        set({ account: undefined });
+      },
 
       updateAccount: (patch) =>
         set((state) => (state.account ? { account: { ...state.account, ...patch } } : state)),

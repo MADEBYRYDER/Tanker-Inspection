@@ -6,6 +6,8 @@ import {
   type DispatchStatus,
   type StatusResponse,
 } from '../../../src/dispatch/contract';
+import { accountForSession } from '../accounts/store';
+import { bearerToken, clientIp, enforce, limits } from '../limits';
 import { authenticate, providerById, providerName, tokenFromRequest, type ProviderAccount } from './providers';
 import {
   TransitionError,
@@ -100,6 +102,16 @@ export function dispatchRouter(): Router {
   router.post(
     '/dispatch/requests',
     asyncRoute((req, res) => {
+      /*
+       * Only a signed-in homeowner can file a job. Without this, anyone with the
+       * server address could flood a contractor's queue and fill the disk with
+       * photos. Checked before parsing so a stranger's upload costs nothing.
+       */
+      const account = accountForSession(bearerToken(req));
+      if (!account) throw new DispatchError(401, 'Sign in to send a service request.');
+      enforce(limits.dispatchPerIp, clientIp(req), 'Too many service requests from here today.');
+      enforce(limits.dispatchPerAccount, account.id, 'You have sent the most service requests allowed today. Call the provider directly if this is urgent.');
+
       const parsed = submitRequestSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new DispatchError(400, parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));

@@ -102,9 +102,15 @@ export function requestCode(email: string, displayName?: string): Promise<CodeRe
   return call<CodeRequest>('/auth/request', { email, displayName });
 }
 
-/** Exchanges the code for a session. */
-export function verifyCode(code: string, displayName?: string): Promise<AuthSession> {
-  return call<AuthSession>('/auth/verify', { code, displayName });
+/**
+ * Exchanges the code for a session.
+ *
+ * The email travels with the code: the server only ever checks a code against
+ * the address it was sent to, so a guessed code cannot open someone else's
+ * account.
+ */
+export function verifyCode(email: string, code: string, displayName?: string): Promise<AuthSession> {
+  return call<AuthSession>('/auth/verify', { email, code, displayName });
 }
 
 /**

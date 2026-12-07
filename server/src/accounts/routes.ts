@@ -1,5 +1,5 @@
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
-import { randomBytes, randomInt } from 'node:crypto';
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import {
   ASSIGNABLE_ROLES,
@@ -7,6 +7,8 @@ import {
   permissionsFor,
   type Permission,
 } from '../../../src/core/account';
+import { createCodeBook, normaliseEmail } from '../../../src/core/signinCodes';
+import { bearerToken, clientIp, enforce, limits } from '../limits';
 import {
   acceptInvitation,
   accountForSession,
@@ -57,10 +59,7 @@ const asyncRoute =
     Promise.resolve(handler(req, res)).catch(next);
   };
 
-function bearer(req: Request): string | undefined {
-  const header = req.headers.authorization;
-  return header?.startsWith('Bearer ') ? header.slice(7).trim() : undefined;
-}
+const bearer = bearerToken;
 
 function requireAccount(req: Request): StoredAccount {
   const account = accountForSession(bearer(req));
@@ -88,9 +87,21 @@ function authorise(account: StoredAccount, propertyId: string, permission: Permi
   return { property, role };
 }
 
-/** Sign-in codes live in memory only and expire quickly. */
-const codes = new Map<string, { email: string; expiresAt: number }>();
-const CODE_TTL_MS = 10 * 60_000;
+/** Constant-time string compare, so response timing says nothing about how close a guess was. */
+function sameCode(expected: string, given: string): boolean {
+  const a = Buffer.from(expected);
+  const b = Buffer.from(given);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * Sign-in codes live in memory only, are bound to the address they were sent
+ * to, expire quickly, and lock after a few wrong guesses. See
+ * `src/core/signinCodes.ts`.
+ */
+const codes = createCodeBook({ equals: sameCode });
+
+const isProduction = process.env.NODE_ENV === 'production';
 
 export function accountsRouter(): Router {
   const router = express.Router();
@@ -107,6 +118,10 @@ export function accountsRouter(): Router {
         .object({ email: z.string().email().max(320), displayName: z.string().max(120).optional() })
         .safeParse(req.body);
       if (!parsed.success) throw new AuthError(400, 'A valid email is required.');
+      const email = normaliseEmail(parsed.data.email);
+
+      enforce(limits.codeRequestPerIp, clientIp(req), 'Too many code requests from here. Try again in a few minutes.');
+      enforce(limits.codeRequestPerEmail, email, 'Too many codes sent to that address. Try again later.');
 
       /*
        * Six digits, not hex.
@@ -116,20 +131,23 @@ export function accountsRouter(): Router {
        * a numeric keypad offers and what people expect from a code; `a3f9b201`
        * is a password by another name.
        *
-       * The space is a million, which is small — so it is rate-limited by being
-       * single-use and short-lived, the same way every other six-digit code is.
+       * The space is a million, which is small — so a code is only ever checked
+       * against the address it was sent to, it locks after five wrong guesses,
+       * it is single-use and short-lived, and both requesting and guessing are
+       * rate-limited.
        */
       const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-      codes.set(code, { email: parsed.data.email, expiresAt: Date.now() + CODE_TTL_MS });
+      codes.issue(email, code);
 
       const canEcho = process.env.DWELLA_ECHO_SIGNIN_CODES === '1';
-      if (process.env.NODE_ENV === 'production' && canEcho) {
+      if (isProduction && canEcho) {
         throw new AuthError(
           500,
           'DWELLA_ECHO_SIGNIN_CODES must not be set in production — it hands anyone a sign-in code for any address.',
         );
       }
-      console.log(`[accounts] sign-in code for ${parsed.data.email}: ${code}`);
+      // A code in a production log is a key in a production log.
+      if (!isProduction) console.log(`[accounts] sign-in code for ${email}: ${code}`);
       res.json({
         sent: true,
         // Only ever echoed in development, and only when explicitly enabled.
@@ -145,16 +163,27 @@ export function accountsRouter(): Router {
     '/auth/verify',
     asyncRoute((req, res) => {
       const parsed = z
-        .object({ code: z.string().min(4).max(64), displayName: z.string().max(120).optional() })
+        .object({
+          email: z.string().email().max(320),
+          code: z.string().min(4).max(64),
+          displayName: z.string().max(120).optional(),
+        })
         .safeParse(req.body);
-      if (!parsed.success) throw new AuthError(400, 'A code is required.');
+      if (!parsed.success) throw new AuthError(400, 'Your email and the code are both required.');
 
-      const entry = codes.get(parsed.data.code);
-      if (!entry || entry.expiresAt < Date.now()) throw new AuthError(401, 'That code is not valid.');
-      // Single use: a code that has been exchanged is gone.
-      codes.delete(parsed.data.code);
+      enforce(limits.codeVerifyPerIp, clientIp(req), 'Too many attempts from here. Try again in a few minutes.');
 
-      const account = upsertAccount({ email: entry.email, displayName: parsed.data.displayName });
+      const email = normaliseEmail(parsed.data.email);
+      const check = codes.verify(email, parsed.data.code);
+      if (!check.ok) {
+        if (check.reason === 'locked') {
+          throw new AuthError(401, 'Too many wrong tries. Ask for a new code.');
+        }
+        if (check.reason === 'expired') throw new AuthError(401, 'That code has expired. Ask for a new one.');
+        throw new AuthError(401, 'That code is not right.');
+      }
+
+      const account = upsertAccount({ email, displayName: parsed.data.displayName });
       res.json({ token: createSession(account.id), account });
     }),
   );

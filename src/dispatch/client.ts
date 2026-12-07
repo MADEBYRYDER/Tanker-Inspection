@@ -1,5 +1,6 @@
 import Constants from 'expo-constants';
 import type { ImagePayload } from '../ai/schemas';
+import { authHeaders } from '../auth/session';
 import type { ServiceRequest } from '../core/types';
 import {
   statusResponseSchema,
@@ -92,8 +93,12 @@ async function call<T>(
   }
 }
 
-/** Sends a composed request to the selected provider. Safe to retry: the server dedupes on id. */
-export function submitToProvider(params: {
+/**
+ * Sends a composed request to the selected provider. Safe to retry: the server
+ * dedupes on id. Requires a signed-in session, so a stranger with the server
+ * address cannot fill a contractor's queue.
+ */
+export async function submitToProvider(params: {
   request: ServiceRequest;
   providerId: string;
   photos: ImagePayload[];
@@ -105,7 +110,7 @@ export function submitToProvider(params: {
     '/dispatch/requests',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
       body: JSON.stringify({
         clientRequestId: request.id,
         providerId,

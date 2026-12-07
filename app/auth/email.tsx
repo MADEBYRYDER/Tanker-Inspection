@@ -7,6 +7,7 @@ import {
   requestCode,
   verifyCode,
 } from '../../src/auth/client';
+import { setSessionToken } from '../../src/auth/session';
 import { newId } from '../../src/state/ids';
 import { useSetupDraft } from '../../src/state/setupDraft';
 import { useStore } from '../../src/state/store';
@@ -112,7 +113,8 @@ export default function EmailSignIn() {
     setBusy(true);
     setError(undefined);
     try {
-      const session = await verifyCode(code);
+      const session = await verifyCode(email.trim(), code);
+      await setSessionToken(session.token);
       land(session.account.displayName, session.account.id, session.account.email ?? email.trim());
     } catch (err) {
       setError(err instanceof AuthError ? err.message : 'That code did not work.');

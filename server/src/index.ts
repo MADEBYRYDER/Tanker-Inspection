@@ -14,6 +14,8 @@ import {
   type ImageInput,
 } from './anthropic';
 import { AuthError, accountsRouter } from './accounts/routes';
+import { accountForSession } from './accounts/store';
+import { TooManyRequests, bearerToken, clientIp, enforce, limits } from './limits';
 import { DispatchError, dispatchRouter } from './dispatch/routes';
 import { allProviders, usingGeneratedToken } from './dispatch/providers';
 import { ASSISTANT_SYSTEM, DOCUMENT_SYSTEM, PROBLEM_SYSTEM, SCAN_SYSTEM } from './prompts';
@@ -43,8 +45,74 @@ const MAX_IMAGES = 6;
 const MAX_TEXT_CHARS = 4_000;
 const MAX_CONTEXT_CHARS = 120_000;
 
+const isProduction = process.env.NODE_ENV === 'production';
+
+/*
+ * Anonymous model calls are a development convenience only. Every `/ai/*` call
+ * spends the operator's Anthropic credit, so in production the gateway answers
+ * signed-in accounts and nobody else.
+ */
+const allowAnonymousAi = process.env.DWELLA_AI_ALLOW_ANONYMOUS === '1';
+if (isProduction && allowAnonymousAi) {
+  throw new Error('DWELLA_AI_ALLOW_ANONYMOUS must not be set in production — it lets anyone spend your model credit.');
+}
+
+/*
+ * CORS. Native apps send no Origin header and are unaffected; this only governs
+ * browsers. Production allows exactly the origins listed and nothing else;
+ * development reflects the caller so `expo start --web` works on any port.
+ */
+const allowedOrigins = (process.env.DWELLA_ALLOWED_ORIGIN ?? '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+const corsOrigin = allowedOrigins.length > 0 ? allowedOrigins : !isProduction;
+
 const app = express();
-app.use(cors({ origin: process.env.DWELLA_ALLOWED_ORIGIN ?? true }));
+// Behind a load balancer or proxy, set DWELLA_TRUST_PROXY (e.g. `1`) so rate
+// limits see the caller's address rather than the proxy's.
+if (process.env.DWELLA_TRUST_PROXY) {
+  const hops = Number(process.env.DWELLA_TRUST_PROXY);
+  app.set('trust proxy', Number.isFinite(hops) ? hops : process.env.DWELLA_TRUST_PROXY);
+}
+app.use(cors({ origin: corsOrigin }));
+
+/**
+ * Who may call the model.
+ *
+ * A signed-in account, within its hourly allowance. Without this, anyone who
+ * learned the server address could send photos all day on the operator's bill.
+ * Registered before the body parser, so a stranger's 40MB upload is refused on
+ * its headers instead of being read into memory first.
+ */
+app.use('/ai', (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    const account = accountForSession(bearerToken(req));
+    if (account) {
+      enforce(limits.aiPerAccount, account.id, 'You have hit the hourly limit for scans and questions. Try again later.');
+    } else if (allowAnonymousAi) {
+      enforce(limits.aiPerIp, clientIp(req));
+    } else {
+      throw new AuthError(401, 'Sign in to use scanning and the assistant.');
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
+
+/*
+ * The same rule for filing a service request, checked on headers before the
+ * body is read. The route checks again after parsing; this just means an
+ * anonymous upload is never buffered.
+ */
+app.use('/dispatch/requests', (req: Request, _res: Response, next: NextFunction) => {
+  if (req.method === 'POST' && !accountForSession(bearerToken(req))) {
+    next(new DispatchError(401, 'Sign in to send a service request.'));
+    return;
+  }
+  next();
+});
 app.use(express.json({ limit: '48mb' }));
 
 class BadRequest extends Error {}
@@ -133,6 +201,7 @@ app.use(accountsRouter());
 
 /** Service request intake, the contractor queue, and status back to the homeowner. */
 app.use(dispatchRouter());
+
 
 /** Identify equipment from scan photos. */
 app.post(
@@ -249,6 +318,11 @@ app.post(
  * ---------------------------------------------------------------------- */
 
 app.use((error: unknown, req: Request, res: Response, _next: NextFunction) => {
+  if (error instanceof TooManyRequests) {
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))));
+    res.status(429).json({ error: 'rate_limited', detail: error.message });
+    return;
+  }
   if (error instanceof AuthError) {
     res.status(error.status).json({ error: 'auth_error', detail: error.message });
     return;
