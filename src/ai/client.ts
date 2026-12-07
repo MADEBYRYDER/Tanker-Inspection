@@ -14,6 +14,14 @@ import {
   type ScanResult,
 } from './schemas';
 import { authHeaders } from '../auth/session';
+import {
+  SHAPES,
+  SampleUnavailableError,
+  isSampleTransportReady,
+  sampleJson,
+  sampleTransport,
+  type AiPath,
+} from './sampleTransport';
 
 /**
  * Client for the Dwella AI gateway.
@@ -59,6 +67,17 @@ export function isGatewayConfigured(): boolean {
   return resolveGatewayUrl() !== undefined;
 }
 
+/**
+ * Whether identification can run at all, by either route.
+ *
+ * What screens should ask. `isGatewayConfigured` answers a narrower question —
+ * whether there is a server — and a screen that asks it alone would tell
+ * somebody the feature is unavailable while the page is perfectly able to run it.
+ */
+export function canIdentify(): boolean {
+  return resolveGatewayUrl() !== undefined || isSampleTransportReady();
+}
+
 const REQUEST_TIMEOUT_MS = 90_000;
 
 async function post<T>(path: string, body: unknown, parse: (raw: unknown) => T): Promise<T> {
@@ -102,9 +121,40 @@ async function post<T>(path: string, body: unknown, parse: (raw: unknown) => T):
   }
 }
 
+/**
+ * One AI call, by whichever route this build actually has.
+ *
+ * The gateway first, always: it holds the key, the account check, the size caps
+ * and the rate limits, and it is what a shipped app talks to. Only when there is
+ * no gateway does the in-page transport get a turn — a published artifact can
+ * ask the viewer's own Claude, which is what lets somebody looking at the demo
+ * scan a real water heater instead of reading that the feature needs a server.
+ *
+ * Both routes end at the same schema. Whatever comes back is validated before it
+ * can reach the record, so a second transport is not a second way to write
+ * rubbish into somebody's house history.
+ */
+async function call<T>(path: AiPath, body: object, parse: (raw: unknown) => T): Promise<T> {
+  if (resolveGatewayUrl()) return post(path, body, parse);
+
+  const shape = SHAPES[path as keyof typeof SHAPES];
+  if (shape && (await sampleTransport())) {
+    try {
+      return parse(await sampleJson(path, body, shape));
+    } catch (error) {
+      if (error instanceof SampleUnavailableError) throw new GatewayNotConfiguredError();
+      // A reply that failed its schema is not a transport failure. Saying so
+      // beats a generic "could not reach the gateway" for something that
+      // answered and answered badly.
+      throw new GatewayRequestError(422, 'The answer came back in an unexpected shape. Try again, or add this by hand.');
+    }
+  }
+  throw new GatewayNotConfiguredError();
+}
+
 /** Identifies equipment from photos of it, including its nameplate. */
 export function identifyComponents(body: ScanRequestBody): Promise<ScanResult> {
-  return post('/ai/scan', body, (raw) => scanResultSchema.parse(raw));
+  return call('/ai/scan', body, (raw) => scanResultSchema.parse(raw));
 }
 
 /** Pulls structured fields out of an invoice, receipt, or warranty document. */

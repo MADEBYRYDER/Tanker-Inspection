@@ -18,7 +18,7 @@ import { accountForSession } from './accounts/store';
 import { TooManyRequests, bearerToken, clientIp, enforce, limits } from './limits';
 import { DispatchError, dispatchRouter } from './dispatch/routes';
 import { allProviders, usingGeneratedToken } from './dispatch/providers';
-import { ASSISTANT_SYSTEM, DOCUMENT_SYSTEM, PROBLEM_SYSTEM, SCAN_SYSTEM } from './prompts';
+import { ASSISTANT_SYSTEM, DOCUMENT_SYSTEM, PROBLEM_SYSTEM, SCAN_SYSTEM } from '../../src/ai/prompts';
 
 /**
  * The Dwella server.

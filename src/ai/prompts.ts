@@ -1,6 +1,11 @@
 /**
  * System prompts for the four AI surfaces.
  *
+ * Shared by the gateway and by the in-page transport, because they have to be the
+ * same prompt. The whole point of the rules below is that they are the difference
+ * between a record worth keeping and one quietly poisoned by a guessed serial
+ * number — and a second copy of them is a second thing to forget to update.
+ *
  * A running theme: the model is told, repeatedly and specifically, what it is not
  * allowed to assert. Nameplate reading is where vision models are most tempted to
  * fill in a plausible model number that isn't there, and a wrong serial number

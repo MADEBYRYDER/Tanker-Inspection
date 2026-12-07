@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { GatewayNotConfiguredError, identifyComponents, isGatewayConfigured } from '../../src/ai/client';
+import { useCanIdentify } from '../../src/ai/sampleTransport';
 import type { ComponentCategory } from '../../src/core/types';
 import { useScanDraft } from '../../src/state/scanDraft';
 import { useHomeRecord } from '../../src/state/store';
@@ -55,9 +56,20 @@ export default function ScanEquipment() {
   const draft = useScanDraft();
   const params = useLocalSearchParams<{ category?: string; area?: string }>();
   const seeded = useRef(false);
+  const canIdentify = useCanIdentify(isGatewayConfigured());
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  /*
+   * Which photo set has already been sent. Identification runs on its own as
+   * soon as there is something to read, so this is what stops it running again
+   * on every re-render, and what lets it run a second time once the owner adds
+   * another photo. Keyed on the photos themselves rather than a boolean: adding
+   * a clearer shot of the serial should get a fresh read, and removing one
+   * should not.
+   */
+  const analysed = useRef<string | undefined>(undefined);
+  const photoKey = draft.images.map((image) => image.uri).join('|');
 
   // The guided walkthrough hands over which area it sent you to scan.
   useEffect(() => {
@@ -67,43 +79,68 @@ export default function ScanEquipment() {
     }
   }, [params.category, params.area, draft]);
 
-  const analyze = async () => {
-    if (!canSubmit(draft.images)) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const result = await identifyComponents({
-        images: draft.images.map(toPayload),
-        categoryHint: draft.categoryHint ? CATEGORY_LABEL[draft.categoryHint] : undefined,
-        locationHint: draft.locationHint,
-        homeContext: record
-          ? [
-              record.home.yearBuilt ? `Built ${record.home.yearBuilt}` : undefined,
-              record.home.squareFeet ? `${record.home.squareFeet} sq ft` : undefined,
-              `${record.home.climate} climate`,
-            ]
-              .filter(Boolean)
-              .join(', ')
-          : undefined,
-      });
-      draft.setResults({
-        results: result.components,
-        guidance: result.guidance,
-        unreadable: result.unreadable,
-      });
-      router.push('/scan/review');
-    } catch (err) {
-      setError(
-        err instanceof GatewayNotConfiguredError
-          ? 'No AI gateway is configured on this build, so photos cannot be read automatically. You can still add this by hand.'
-          : err instanceof Error
-            ? err.message
-            : 'Could not identify the equipment.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
+  const analyze = useCallback(
+    async (images = draft.images) => {
+      if (!canSubmit(images)) return;
+      analysed.current = images.map((image) => image.uri).join('|');
+      setBusy(true);
+      setError(undefined);
+      try {
+        const result = await identifyComponents({
+          images: images.map(toPayload),
+          categoryHint: draft.categoryHint ? CATEGORY_LABEL[draft.categoryHint] : undefined,
+          locationHint: draft.locationHint,
+          homeContext: record
+            ? [
+                record.home.yearBuilt ? `Built ${record.home.yearBuilt}` : undefined,
+                record.home.squareFeet ? `${record.home.squareFeet} sq ft` : undefined,
+                `${record.home.climate} climate`,
+              ]
+                .filter(Boolean)
+                .join(', ')
+            : undefined,
+        });
+        draft.setResults({
+          results: result.components,
+          guidance: result.guidance,
+          unreadable: result.unreadable,
+        });
+        router.push('/scan/review');
+      } catch (err) {
+        // A failed read must not lock the photos out of a retry.
+        analysed.current = undefined;
+        setError(
+          err instanceof GatewayNotConfiguredError
+            ? 'Nothing on this build can read photos automatically, so this one needs adding by hand. Everything after that — scheduling, health, the forecast — works identically.'
+            : err instanceof Error
+              ? err.message
+              : 'Could not identify the equipment.',
+        );
+      } finally {
+        setBusy(false);
+      }
+    },
+    [draft, record, router],
+  );
+
+  /*
+   * Automatic identification.
+   *
+   * The tap was always ceremony. Somebody who has just photographed a rating
+   * plate has said what they want as clearly as they are going to; making them
+   * then press "Identify it" is asking them to confirm a decision they already
+   * made, and it is the step that makes the feature feel like a form rather
+   * than a camera. So the read starts as soon as there is a photo to read.
+   *
+   * It still cannot run away with anything: the result lands on the review
+   * screen, which is where the owner accepts or corrects it, and nothing
+   * reaches the record until they do.
+   */
+  useEffect(() => {
+    if (!canIdentify || busy || error) return;
+    if (!canSubmit(draft.images) || analysed.current === photoKey) return;
+    void analyze(draft.images);
+  }, [canIdentify, busy, error, photoKey, draft.images, analyze]);
 
   const enterManually = () => {
     draft.setResults({ results: [blankIdentification(draft.categoryHint)], guidance: '', unreadable: false });
@@ -119,6 +156,9 @@ export default function ScanEquipment() {
             Get the rating plate or model sticker in frame. That's where the model number, serial,
             and the date code that determines its age actually are. A wider shot helps for context.
           </Body>
+          {canIdentify ? (
+            <Small>Dwella reads it as soon as you take the photo. You check the result before anything is saved.</Small>
+          ) : null}
         </View>
       </Enter>
 
@@ -183,22 +223,33 @@ export default function ScanEquipment() {
         <Loading label="Reading the label…" />
       ) : (
         <Row gap={spacing.sm} wrap>
+          {/*
+            Identification has already run by the time there are photos, so this
+            is a re-read rather than the way in — offered because a second look
+            after adding a clearer shot is a real thing to want.
+          */}
+          {canIdentify && canSubmit(draft.images) ? (
+            <Button label="Read it again" icon="sparkles-outline" size="lg" onPress={() => void analyze()} />
+          ) : null}
           <Button
-            label="Identify it"
-            icon="sparkles-outline"
+            label={canIdentify ? 'By hand' : 'Add it by hand'}
+            variant={canIdentify ? 'secondary' : 'primary'}
             size="lg"
-            onPress={() => void analyze()}
-            disabled={!canSubmit(draft.images) || !isGatewayConfigured()}
+            onPress={enterManually}
           />
-          <Button label="By hand" variant="secondary" size="lg" onPress={enterManually} />
         </Row>
       )}
 
-      {!isGatewayConfigured() ? (
+      {!canIdentify ? (
         <Notice tone="neutral" icon="cloud-offline-outline">
-          Automatic identification needs an AI gateway, which isn't configured on this build. Adding
-          equipment by hand works identically for everything downstream — scheduling, health, and
-          forecasting.
+          Nothing on this build can read photos automatically. Adding equipment by hand works
+          identically for everything downstream — scheduling, health, and forecasting.
+        </Notice>
+      ) : !isGatewayConfigured() ? (
+        <Notice tone="neutral" icon="sparkles-outline">
+          This page reads labels through your own Claude session, so nothing you photograph goes to
+          a Dwella server and no key is held in the app. A shipped build uses the gateway instead,
+          which is what enforces the account limits.
         </Notice>
       ) : null}
 
@@ -220,8 +271,9 @@ export default function ScanEquipment() {
       </Card>
 
       <Tertiary>
-        Photos sent for identification go to the AI gateway configured for this build and aren't
-        stored there. Everything else stays on this device.
+        {isGatewayConfigured()
+          ? "Photos sent for identification go to the AI gateway configured for this build and aren't stored there. Everything else stays on this device."
+          : 'Photos are read in your browser through your own Claude session. Everything else stays on this device.'}
       </Tertiary>
 
       {draft.images.length > 0 ? (
