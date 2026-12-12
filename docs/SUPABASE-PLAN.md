@@ -411,7 +411,8 @@ If it can't, a small script copies `src/core` and `src/ai` into `supabase/functi
 - **Migrations and functions** live in the Dwella repo under `supabase/` (`supabase init`). Every database change is a migration file; nobody edits tables in the dashboard. Keyward's migrations go in the same project. Agree with the Keyward work which repo is the source of truth for shared tables. Recommendation: Dwella's, since it creates them first.
 - **Local development:**
   - The Supabase CLI's local stack needs Docker Desktop (it runs on Windows 10 Home through WSL 2).
-  - If Docker is a hassle, build against the dev project and run the database tests there.
+  - Without Docker (the current setup), build against the project: `npx supabase db push --remote` applies migrations, and `npm run db:test` runs the pgTAP tests in `supabase/tests/database` through `supabase db query --remote` (`scripts/run-db-tests.mjs`). Every test file runs inside `begin … rollback`, so tests leave nothing behind. `supabase test db` itself needs Docker even for a remote database.
+  - After changing `ROLE_PERMISSIONS` in `src/core/account.ts`, run `npm run db:role-permissions` to write the matching migration. A unit test fails until you do.
 - **App hosting:** the web build (`npm run build:web`) goes to Vercel. It includes the contractor page. Phone apps go through Expo's build service (EAS) later.
 - **Secrets:** Anthropic, the email service, Stripe and (if D6 keeps texts) Twilio keys live in Supabase function secrets. The Google OAuth secret and the Apple `.p8` key go into Supabase Auth's provider settings and are kept offline as well. The app only ever holds the project URL and the publishable key, which row-level security makes safe to ship.
 
