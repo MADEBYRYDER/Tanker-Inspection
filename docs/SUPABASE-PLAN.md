@@ -449,6 +449,10 @@ The Express server stays in the repo and keeps working until step 12, so nothing
 
 **Step 3: Dwella record tables and files.**
 - Migrations for all Dwella tables, including separate cost tables and the tenure stamp.
+  - Built in this step: the home-record tables (`components`, `timeline_events`, `event_costs`, `maintenance_completions`, `completion_costs`, `documents`, `media`, `service_requests`), plus `component_notes` and `completion_notes`, which keep personal notes from passing to the next owner, as `redactForTransfer` does.
+  - The other tables come with the steps that use them: `ai_usage` in step 7, `subscriptions` and `care_visits` in step 8, providers and dispatch in step 9, and `waitlist_entries` and `share_links` in step 11.
+  - Photos have no visibility in the app. `media.visibility` defaults to transferable, and sync (step 6) marks a photo private when everything it belongs to is private.
+  - `service_requests` is read-only for the app until `submit_service_request` (step 9).
 - Create the three Storage buckets, with rules that follow the record rows.
 - Add database tests for costs, private entries across a sale, and files.
 - *Done when:*
