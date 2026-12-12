@@ -14,5 +14,5 @@
     ".expo/types/**/*.ts",
     "expo-env.d.ts"
   ],
-  "exclude": ["node_modules", "server", "dist", ".expo"]
+  "exclude": ["node_modules", "server", "supabase", "dist", ".expo"]
 }

@@ -52,7 +52,8 @@
         {
           "photosPermission": "Dwella uses your photo library to attach photos and documents to your home record."
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "extra": {
       "aiGatewayUrl": "",
