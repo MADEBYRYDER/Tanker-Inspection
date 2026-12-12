@@ -18,15 +18,18 @@ select is_empty(
   $$ select table_name, privilege_type from information_schema.role_table_grants
      where grantee = 'authenticated' and table_schema = 'public'
        and privilege_type in ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')
-       and table_name not in ('push_tokens') $$,
-  'signed-in users have no table-wide write privileges (only listed columns, and deleting their own push tokens)'
+       and not (privilege_type = 'DELETE' and table_name in ('push_tokens', 'event_costs', 'completion_costs',
+                                                           'component_notes', 'completion_notes')) $$,
+  'signed-in users have no table-wide write privileges (only listed columns, plus deleting push tokens, costs and notes)'
 );
 
 select tables_are('public', array[
   'people', 'person_roles', 'roles', 'permissions', 'role_permissions', 'homes', 'home_private',
   'memberships', 'ownership_periods', 'invitations', 'transfers', 'home_stories',
-  'notifications', 'push_tokens'
-], 'the shared tables, and only those, are in public');
+  'notifications', 'push_tokens',
+  'components', 'component_notes', 'documents', 'media', 'timeline_events', 'event_costs',
+  'maintenance_completions', 'completion_costs', 'completion_notes', 'service_requests'
+], 'the shared and record tables, and only those, are in public');
 
 /* The rulebook is filled. */
 select set_eq(
